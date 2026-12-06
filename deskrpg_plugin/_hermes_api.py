@@ -279,6 +279,9 @@ OPTIONAL_SPEC = (
     ("persistence_assembly", ("open_persistence_reader",)),
     ("persistence.conversation.sessions", ("SessionWindow",)),
     ("persistence.conversation.messages", ("TranscriptRead", "TranscriptView")),
+    # Hydrated external secret-source keys (Vaultwarden/Bitwarden/1Password) for MCP `secrets[].hasValue`.
+    # Kept optional and out of `_MCP_ADMIN_SYMBOLS` so older Hermes builds fall back to `.env`-only.
+    ("hermes_cli.env_loader", ("get_secret_source_values",)),
 )
 
 # Hermes 0.23+ moved MCP loop/lifecycle helpers into `tools.mcp.runtime` and made skill helpers

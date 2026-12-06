@@ -200,3 +200,15 @@ def test_legacy_symbols_take_precedence_over_v023_fallbacks(monkeypatch):
     assert api._ensure_mcp_loop is legacy_ensure
     assert api._find_all_skills is legacy_find
     assert api._read_skill_name is legacy_read
+
+
+def test_get_secret_source_values_is_optional_from_env_loader(monkeypatch):
+    _install(monkeypatch)
+    fn = lambda home: {}
+    sys.modules["hermes_cli.env_loader"].get_secret_source_values = fn
+    api = _hermes_api.load()
+    assert api.get_secret_source_values is fn
+
+    _install(monkeypatch, missing=("get_secret_source_values",))
+    api_missing = _hermes_api.load()
+    assert api_missing.get_secret_source_values is None

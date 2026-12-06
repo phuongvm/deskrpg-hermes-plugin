@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 
 import pytest
@@ -103,3 +104,101 @@ def test_env_refs_cover_oauth_args_and_url():
              "oauth": {"client_id": "abc", "client_secret": "${ASANA_CLIENT_SECRET}"},
              "env": {"A": "${A}"}}
     assert mcp_state.env_refs(entry) == ["A", "ASANA_CLIENT_SECRET", "API_K", "TENANT"]
+
+
+def test_get_secret_source_values_is_optional_and_not_required_for_mcp_admin(fake_api):
+    assert "get_secret_source_values" in _hermes_api.OPTIONAL
+    assert "get_secret_source_values" not in _hermes_api.REQUIRED
+    assert "get_secret_source_values" not in contract_fields._MCP_ADMIN_SYMBOLS
+    fake_api.get_secret_source_values = None
+    assert contract_fields.has_mcp_admin_symbols(fake_api)
+
+
+def test_external_secret_source_marks_has_value_without_leaking_values(fake_api):
+    home = fake_api.create_profile("sophie")
+    (home / ".env").write_text("DOTENV_ONLY=dotenv_placeholder_val\n")
+    fake_api.get_secret_source_values = (
+        lambda h: {"KB_MCP_TOKEN": "vw_placeholder_secret"} if Path(h) == home else {}
+    )
+    entry = {
+        "url": "https://kb.example.com/mcp",
+        "headers": {
+            "Authorization": "Bearer ${KB_MCP_TOKEN}",
+            "X-Local": "${DOTENV_ONLY}",
+            "X-Missing": "${MISSING_TOKEN}",
+        },
+    }
+    view = mcp_state.server_view(fake_api, home, "knowledge-base", entry, {})
+    detail = mcp_state.server_detail(fake_api, home, "knowledge-base", entry, {})
+
+    for payload in (json.dumps(view), json.dumps(detail)):
+        assert "vw_placeholder_secret" not in payload
+        assert "dotenv_placeholder_val" not in payload
+
+    expected = [
+        {"key": "KB_MCP_TOKEN", "hasValue": True},
+        {"key": "DOTENV_ONLY", "hasValue": True},
+        {"key": "MISSING_TOKEN", "hasValue": False},
+    ]
+    assert view["secrets"] == expected
+    assert detail["secrets"] == expected
+
+
+def test_external_secret_source_empty_or_whitespace_values_are_false(fake_api):
+    home = fake_api.create_profile("sophie")
+    fake_api.get_secret_source_values = lambda _h: {
+        "VALID_KEY": "ext_placeholder_val",
+        "EMPTY_KEY": "",
+        "BLANK_KEY": "  \t\n ",
+        "NONE_KEY": None,
+    }
+    entry = {
+        "command": "/usr/bin/mcp",
+        "env": {
+            "VALID_KEY": "${VALID_KEY}",
+            "EMPTY_KEY": "${EMPTY_KEY}",
+            "BLANK_KEY": "${BLANK_KEY}",
+            "NONE_KEY": "${NONE_KEY}",
+        },
+    }
+    view = mcp_state.server_view(fake_api, home, "srv", entry, {})
+    assert "ext_placeholder_val" not in json.dumps(view)
+    assert view["secrets"] == [
+        {"key": "VALID_KEY", "hasValue": True},
+        {"key": "EMPTY_KEY", "hasValue": False},
+        {"key": "BLANK_KEY", "hasValue": False},
+        {"key": "NONE_KEY", "hasValue": False},
+    ]
+
+
+def test_external_secret_source_missing_or_raising_falls_back_to_dotenv(fake_api):
+    home = fake_api.create_profile("sophie")
+    (home / ".env").write_text("LOCAL_TOKEN=local_placeholder_val\n")
+    entry = {
+        "url": "https://kb.example.com/mcp",
+        "headers": {"Authorization": "Bearer ${KB_MCP_TOKEN}", "X-Local": "${LOCAL_TOKEN}"},
+    }
+
+    fake_api.get_secret_source_values = None
+    view_none = mcp_state.server_view(fake_api, home, "kb", entry, {})
+    assert view_none["secrets"] == [
+        {"key": "KB_MCP_TOKEN", "hasValue": False},
+        {"key": "LOCAL_TOKEN", "hasValue": True},
+    ]
+    assert "local_placeholder_val" not in json.dumps(view_none)
+
+    calls = []
+
+    def boom(h):
+        calls.append(Path(h))
+        raise RuntimeError("secret backend failure")
+
+    fake_api.get_secret_source_values = boom
+    view_err = mcp_state.server_view(fake_api, home, "kb", entry, {})
+    assert calls == [home]
+    assert view_err["secrets"] == [
+        {"key": "KB_MCP_TOKEN", "hasValue": False},
+        {"key": "LOCAL_TOKEN", "hasValue": True},
+    ]
+    assert "secret backend failure" not in json.dumps(view_err)
+    assert "local_placeholder_val" not in json.dumps(view_err)

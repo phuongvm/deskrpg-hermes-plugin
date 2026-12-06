@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -138,12 +139,31 @@ def _auth_kind(entry: dict) -> str:
     return "env" if env_refs(entry) else "none"
 
 
+def _external_secret_keys(api, home: Path) -> set[str]:
+    """Non-blank key names hydrated into *home* by external secret sources (Vaultwarden/Bitwarden/1Password).
+
+    Falls back to an empty set on older Hermes builds without `get_secret_source_values` or if lookup raises;
+    never returns or logs secret values.
+    """
+    getter = getattr(api, "get_secret_source_values", None)
+    if not callable(getter):
+        return set()
+    try:
+        values = getter(Path(home))
+    except Exception:  # noqa: BLE001 — external snapshot errors must never break MCP list/detail views
+        return set()
+    if not isinstance(values, Mapping):
+        return set()
+    return {k for k, v in values.items() if isinstance(k, str) and isinstance(v, str) and bool(v.strip())}
+
+
 def server_view(api, home: Path, name: str, entry: dict, checks: dict, *, kind: str = "custom") -> dict:
     """목록 응답 한 행(spec §3.2). 비밀값·URL 쿼리·명령 인자는 싣지 않는다.
 
     `_oauth_tokens_present` 는 현재 home 을 본다 — 호출자가 그 프로필 home 스코프 안에서 부른다.
     """
     present = envfile.read_assignments(Path(home) / ".env")
+    external = _external_secret_keys(api, home)
     last = checks.get(name)
     tools = None
     if last and isinstance(last.get("tools"), list):
@@ -156,7 +176,7 @@ def server_view(api, home: Path, name: str, entry: dict, checks: dict, *, kind: 
         "enabled": entry.get("enabled", True) is not False,
         "trust": "full" if entry.get("trust", "full") == "full" else "untrusted",
         "auth": _auth_kind(entry),
-        "secrets": [{"key": k, "hasValue": k in present} for k in env_refs(entry)],
+        "secrets": [{"key": k, "hasValue": (k in present) or (k in external)} for k in env_refs(entry)],
         "oauthTokenPresent": bool(api._oauth_tokens_present(name)) if entry.get("auth") == "oauth" else False,
         "tools": tools,
         "lastCheck": {k: last[k] for k in ("at", "ok", "error") if k in last} if last else None,
