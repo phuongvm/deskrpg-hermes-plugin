@@ -45,11 +45,12 @@ from .skills_common import (
 )
 
 
-def _build_dir_map(api) -> dict[str, Path] | None:
+def _build_dir_index(api) -> tuple[dict[str, Path], set[str]] | None:
     required = ("_skills_dir", "iter_skill_index_files", "get_all_skills_dirs", "is_external_skill_path")
     if not all(callable(getattr(api, n, None)) for n in required):
         return None
     dir_map: dict[str, Path] = {}
+    external_names: set[str] = set()
     try:
         base = api._skills_dir()
         if base and base.exists():
@@ -67,21 +68,81 @@ def _build_dir_map(api) -> dict[str, Path] | None:
                     name = api._read_skill_name(p, fallback=p.parent.name) if callable(getattr(api, "_read_skill_name", None)) else p.parent.name
                     if name not in dir_map:
                         dir_map[name] = p.parent
-        return dir_map
+                        external_names.add(name)
+        return dir_map, external_names
     except Exception as exc:
-        logger.warning("[deskrpg] _build_dir_map fallback: %s", exc)
+        logger.warning("[deskrpg] _build_dir_index fallback: %s", exc)
         return None
 
 
-def _row_extra(api, name: str, usage: dict, dir_map: dict[str, Path] | None = None) -> dict:
+def _build_dir_map(api) -> dict[str, Path] | None:
+    indexed = _build_dir_index(api)
+    return indexed[0] if indexed is not None else None
+
+
+def _classify_row(
+    api,
+    name: str,
+    path: Path | None,
+    *,
+    hub_names: set[str] | None,
+    bundled_names: set[str] | None,
+    external_names: set[str] | None,
+) -> str:
+    if hub_names is not None:
+        if name in hub_names:
+            return "hub"
+    elif api.is_hub_installed(name):
+        return "hub"
+
+    if bundled_names is not None:
+        if name in bundled_names:
+            return "bundled"
+    elif api.is_bundled(name):
+        return "bundled"
+
+    if external_names is not None:
+        return "external" if name in external_names else "local"
+    if path is not None and api.is_external_skill_path(path):
+        return "external"
+    return "local"
+
+
+def _row_extra(
+    api,
+    name: str,
+    usage: dict,
+    dir_map: dict[str, Path] | None = None,
+    *,
+    hub_names: set[str] | None = None,
+    bundled_names: set[str] | None = None,
+    external_names: set[str] | None = None,
+    curator_from_record=None,
+) -> dict:
     rec = usage.get(name) or {}
     if dir_map is not None:
         path = dir_map.get(name)
     else:
         path = api._find_skill_dir(name) or api._find_external_skill_dir(name)
+    if hub_names is None and bundled_names is None and external_names is None:
+        source = classify(api, name, Path(path) if path else None)
+    else:
+        source = _classify_row(
+            api,
+            name,
+            Path(path) if path else None,
+            hub_names=hub_names,
+            bundled_names=bundled_names,
+            external_names=external_names,
+        )
+    curator_managed = (
+        bool(curator_from_record(rec))
+        if callable(curator_from_record)
+        else bool(api.is_curator_managed(name))
+    )
     return {
-        "source": classify(api, name, Path(path) if path else None),
-        "curatorManaged": bool(api.is_curator_managed(name)),
+        "source": source,
+        "curatorManaged": curator_managed,
         "state": rec.get("state") if rec.get("state") in ("active", "stale") else "active",
         "pinned": bool(rec.get("pinned")),
         "useCount": int(rec.get("use_count") or 0),
@@ -93,8 +154,29 @@ def _row_extra(api, name: str, usage: dict, dir_map: dict[str, Path] | None = No
 def enrich_rows(api, rows: list[dict]) -> list[dict]:
     """`picker.skill_rows` 의 행에 0.15.0 필드를 덧붙인다. **홈 스코프 안에서만** 부른다."""
     usage = api.load_usage() or {}
-    dir_map = _build_dir_map(api)
-    return [{**row, **_row_extra(api, row["name"], usage, dir_map)} for row in rows]
+    indexed = _build_dir_index(api)
+    dir_map, external_names = indexed if indexed is not None else (None, None)
+    read_hub = getattr(api, "_read_hub_installed_names", None)
+    hub_names = set(read_hub()) if callable(read_hub) else None
+    read_bundled = getattr(api, "_read_bundled_names", None)
+    bundled_names = set(read_bundled()) if callable(read_bundled) else None
+    curator_from_record = getattr(api, "_is_curator_managed_record", None)
+    return [
+        {
+            **row,
+            **_row_extra(
+                api,
+                row["name"],
+                usage,
+                dir_map,
+                hub_names=hub_names,
+                bundled_names=bundled_names,
+                external_names=external_names,
+                curator_from_record=curator_from_record,
+            ),
+        }
+        for row in rows
+    ]
 
 
 def file_tree(ref: SkillRef) -> list[dict]:

@@ -229,6 +229,7 @@ OPTIONAL_SPEC = (
             "is_hub_installed", "is_bundled", "set_pinned", "archive_skill", "restore_skill",
             "list_archived_skill_names", "_archive_dir", "_find_skill_dir", "_find_external_skill_dir",
             "_skills_dir", "_read_skill_name", "is_excluded_skill_path",
+            "_read_hub_installed_names", "_read_bundled_names", "_is_curator_managed_record",
         ),
     ),
     ("tools.skill_ledger", ("set_ledger_actor", "reset_ledger_actor")),

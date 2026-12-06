@@ -306,3 +306,48 @@ async def test_고정된_스킬은_보관하지_않고_고정_해제_뒤에는_�
     assert (await _put(client, "/p/sophie/deskrpg/skills/weekly/pinned", {"pinned": False})).status == 200
     assert (await client.post("/p/sophie/deskrpg/skills/weekly/archive")).status == 200
     assert [a["name"] for a in (await (await archived()).json())["archived"]] == ["weekly"]
+
+
+def test_enrich_rows_batches_hub_bundled_and_curator_reads_once_per_request(fake_api, tmp_path):
+    from deskrpg_plugin.skills_admin import enrich_rows
+
+    _profile(fake_api)
+    fake_api.skills.seed("sophie", "alpha")
+    fake_api.skills.seed("sophie", "beta", source="hub")
+    fake_api.skills.seed("sophie", "gamma", source="bundled")
+    ext_dir = tmp_path / "ext-skills" / "delta"
+    ext_dir.mkdir(parents=True)
+    (ext_dir / "SKILL.md").write_text("---\nname: delta\ndescription: ext\n---\n# delta\n", encoding="utf-8")
+    fake_api.skills.external["delta"] = ext_dir
+    home = str(fake_api.get_profile_dir("sophie"))
+    fake_api.skills.usage[home] = {
+        "alpha": {"created_by": "agent", "use_count": 2},
+        "beta": {"use_count": 1},
+    }
+
+    counts = {"hub_batch": 0, "bundled_batch": 0, "per_row": 0}
+    fake_api._read_hub_installed_names = lambda: (counts.__setitem__("hub_batch", counts["hub_batch"] + 1) or {"beta"})
+    fake_api._read_bundled_names = lambda: (counts.__setitem__("bundled_batch", counts["bundled_batch"] + 1) or {"gamma"})
+    fake_api._is_curator_managed_record = lambda rec: isinstance(rec, dict) and rec.get("created_by") == "agent"
+
+    def _boom(*_args, **_kwargs):
+        counts["per_row"] += 1
+        raise AssertionError("per-row disk helper should not be called when batch helpers exist")
+
+    fake_api.is_hub_installed = _boom
+    fake_api.is_bundled = _boom
+    fake_api.is_curator_managed = _boom
+
+    from deskrpg_plugin.picker import _home_scope
+    with _home_scope(fake_api, fake_api.get_profile_dir("sophie")):
+        rows = enrich_rows(
+            fake_api,
+            [{"name": n} for n in ("alpha", "beta", "gamma", "delta")],
+        )
+
+    by_name = {r["name"]: r for r in rows}
+    assert counts == {"hub_batch": 1, "bundled_batch": 1, "per_row": 0}
+    assert by_name["alpha"]["source"] == "local" and by_name["alpha"]["curatorManaged"] is True
+    assert by_name["beta"]["source"] == "hub" and by_name["beta"]["curatorManaged"] is False
+    assert by_name["gamma"]["source"] == "bundled" and by_name["gamma"]["curatorManaged"] is False
+    assert by_name["delta"]["source"] == "external" and by_name["delta"]["curatorManaged"] is False
