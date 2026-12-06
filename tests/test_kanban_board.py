@@ -327,3 +327,41 @@ async def test_board_cards_carry_consecutive_failures(aiohttp_client, fake_api):
     body = await (await client.get("/deskrpg/kanban/board?board=default")).json()
     card = next(x for c in body["columns"] for x in c["tasks"] if x["id"] == t)
     assert card["consecutive_failures"] == 3
+
+
+async def test_list_boards_include_archived_survives_archived_board_without_database(aiohttp_client, fake_api):
+    fake_api.create_board("crew-eval-fixtures", name="Crew Eval Fixtures")
+    fake_api.write_board_metadata("crew-eval-fixtures", archived=True)
+    orig_init_db = fake_api.init_db
+
+    def refuse_archived(*, board=None, **kw):
+        if board == "crew-eval-fixtures":
+            raise ValueError("kanban board 'crew-eval-fixtures' is archived; refusing to recreate its database")
+        return orig_init_db(board=board, **kw)
+
+    fake_api.init_db = refuse_archived
+    client = await _client(aiohttp_client, fake_api)
+    resp = await client.get("/deskrpg/kanban/boards?include_archived=true")
+    assert resp.status == 200
+    body = await resp.json()
+    by_slug = {b["slug"]: b for b in body["boards"]}
+    assert "default" in by_slug
+    assert by_slug["crew-eval-fixtures"]["archived"] is True
+    assert by_slug["crew-eval-fixtures"]["total"] == 0
+    assert by_slug["crew-eval-fixtures"]["counts"] == {}
+
+
+async def test_list_boards_still_fails_on_non_archived_board_value_error(aiohttp_client, fake_api):
+    orig_init_db = fake_api.init_db
+
+    def boom_non_archived(*, board=None, **kw):
+        if board == "default":
+            raise ValueError("corrupted default board path")
+        return orig_init_db(board=board, **kw)
+
+    fake_api.init_db = boom_non_archived
+    client = await _client(aiohttp_client, fake_api)
+    resp = await client.get("/deskrpg/kanban/boards?include_archived=true")
+    assert resp.status == 500
+    body = await resp.json()
+    assert body == {"error": "internal_error", "detail": "ValueError"}

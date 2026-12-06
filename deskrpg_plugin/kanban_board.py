@@ -125,10 +125,21 @@ def _board_meta(api, meta: dict, *, total=None, counts=None) -> dict:
     return out
 
 
-def _board_task_counts(api, slug: str) -> tuple[int, dict]:
-    """(보관 제외 카드 수, 상태별 개수 — 보관 포함)."""
-    with board_conn(api, slug) as conn:
-        tasks = api.list_tasks(conn, include_archived=True)
+def _board_task_counts(api, slug: str, *, archived: bool = False) -> tuple[int, dict]:
+    """(보관 제외 카드 수, 상태별 개수 — 보관 포함).
+
+    Hermes `init_db`/`connect` refuses to recreate a missing SQLite database for an archived board
+    (`ValueError: kanban board '...' is archived; refusing to recreate its database`). Treat an
+    archived board with no remaining database as empty (`0, {}`) instead of failing board listing
+    or metadata updates.
+    """
+    try:
+        with board_conn(api, slug) as conn:
+            tasks = api.list_tasks(conn, include_archived=True)
+    except ValueError as exc:
+        if archived or "is archived" in str(exc):
+            return 0, {}
+        raise
     counts: dict = {}
     for t in tasks:
         counts[t.status] = counts.get(t.status, 0) + 1
@@ -159,7 +170,7 @@ def list_boards_handler(api):
             for meta in api.list_boards(include_archived=True):
                 if meta.get("archived") and not include_archived:
                     continue
-                total, counts = _board_task_counts(api, meta["slug"])
+                total, counts = _board_task_counts(api, meta["slug"], archived=bool(meta.get("archived")))
                 out.append(_board_meta(api, meta, total=total, counts=counts))
             return {"boards": out, "current": api.get_current_board()}
 
@@ -185,7 +196,7 @@ def create_board_handler(api):
             if api.board_exists(board=slug):
                 # Hermes `create_board` 는 mkdir -p 라 name 을 덮어쓴다 — 멱등 재요청에 이름이 바뀌면 안 된다.
                 existing = _find_board(api, slug)
-                total, counts = _board_task_counts(api, slug)
+                total, counts = _board_task_counts(api, slug, archived=bool((existing or {}).get("archived")))
                 return 200, _board_meta(api, existing or {"slug": slug}, total=total)
             meta = api.create_board(slug, name=name, default_workdir=workdir or None)
             log_event("board.create", board=slug)
@@ -280,14 +291,14 @@ def patch_board_handler(api):
         def work():
             if archived:
                 # 보관하면 디스패처가 이 보드를 건너뛴다. 돌고 있는 카드의 결과 알림이 끊기지 않게 막는다.
-                _total, counts = _board_task_counts(api, slug)
+                _total, counts = _board_task_counts(api, slug, archived=True)
                 running = counts.get("running", 0)
                 if running:
                     raise RequestError(409, "board_has_running_cards", f"{running} running").with_extra(running=running)
             meta = api.write_board_metadata(
                 slug, name=name, description=description, default_workdir=workdir, archived=archived,
             )
-            total, _counts = _board_task_counts(api, slug)
+            total, _counts = _board_task_counts(api, slug, archived=bool(meta.get("archived")))
             if archived is not None:
                 log_event("board.archive" if archived else "board.unarchive", board=slug)
             log_event("board.patch", board=slug, fields=[k for k in body])
