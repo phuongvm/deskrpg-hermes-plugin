@@ -280,6 +280,18 @@ OPTIONAL_SPEC = (
     ("persistence.conversation.messages", ("TranscriptRead", "TranscriptView")),
 )
 
+# Hermes 0.23+ moved MCP loop/lifecycle helpers into `tools.mcp.runtime` and made skill helpers
+# public (`find_all_skills`, `sort_skills`, `read_skill_name`). Keep legacy names in `OPTIONAL_SPEC`
+# first; fill `None` slots from these fallbacks only when the legacy lookup missed.
+OPTIONAL_FALLBACKS = (
+    ("tools.skills_tool", (("find_all_skills", "_find_all_skills"), ("sort_skills", "_sort_skills"))),
+    ("tools.skill_usage", (("read_skill_name", "_read_skill_name"),)),
+    (
+        "tools.mcp.runtime",
+        ("_ensure_mcp_loop", "_run_on_mcp_loop", "_stop_mcp_loop_if_idle", "shutdown_mcp_servers"),
+    ),
+)
+
 def _pairs(names):
     """`"name"` 또는 `("원래 이름", "평면 이름")` 을 `(src, dst)` 쌍으로 푼다."""
     return [(n, n) if isinstance(n, str) else n for n in names]
@@ -297,6 +309,15 @@ def _assert_no_duplicate_names():
             if name in seen:
                 raise AssertionError(f"duplicate name in _hermes_api.SPEC: {name}")
             seen.add(name)
+    optional_names = set(OPTIONAL)
+    fallback_seen = set()
+    for _module, names in OPTIONAL_FALLBACKS:
+        for _src, name in _pairs(names):
+            if name not in optional_names:
+                raise AssertionError(f"fallback target missing from _hermes_api.OPTIONAL_SPEC: {name}")
+            if name in fallback_seen:
+                raise AssertionError(f"duplicate fallback target in _hermes_api.OPTIONAL_FALLBACKS: {name}")
+            fallback_seen.add(name)
 
 
 _assert_no_duplicate_names()
@@ -331,6 +352,19 @@ def load() -> types.SimpleNamespace:
             module = None
         for src, dst in _pairs(names):
             resolved[dst] = getattr(module, src, None) if module is not None else None
+
+    for module_path, names in OPTIONAL_FALLBACKS:
+        pairs = [(src, dst) for src, dst in _pairs(names) if resolved.get(dst) is None]
+        if not pairs:
+            continue
+        try:
+            module = importlib.import_module(module_path)
+        except Exception:
+            module = None
+        if module is None:
+            continue
+        for src, dst in pairs:
+            resolved[dst] = getattr(module, src, None)
 
     # 0.17.0 MCP scope: gateway.run is resolved lazily on call to avoid
     # a cross-thread import deadlock when gateway.run discovers plugins during startup.

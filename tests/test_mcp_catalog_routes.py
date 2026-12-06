@@ -198,3 +198,38 @@ async def test_export_replaces_plaintext_values(client, fake_api):
 async def test_export_unknown_404(client):
     res = await client.get(f"{BASE}/export/nope")
     assert res.status == 404
+
+
+async def test_catalog_returns_empty_entries_when_catalog_api_missing(aiohttp_client, fake_api):
+    fake_api.create_profile("sophie")
+    fake_api.mcp_list_catalog = None
+    fake_api.mcp_get_catalog_entry = None
+    fake_api.mcp_card_install_config = None
+    app = web.Application()
+    routes.attach(app, FakeAdapter(authorized=True), fake_api)
+    c = await aiohttp_client(app)
+
+    res = await c.get(f"{BASE}/catalog")
+    assert res.status == 200
+    assert await res.json() == {"entries": []}
+
+    # Custom MCP servers remain operational with kind="custom" when catalog helpers are absent.
+    created = await c.post(f"{BASE}/servers", json={"name": "gh", "transport": "http", "url": "https://a.example/x",
+                                                    "auth": "none"}, headers=ACTOR)
+    assert created.status == 201
+    assert (await created.json())["kind"] == "custom"
+
+
+async def test_install_returns_404_when_catalog_symbols_missing(client, fake_api):
+    fake_api.mcp_get_catalog_entry = None
+    res = await client.post(f"{BASE}/catalog/linear/install", json={"env": {}}, headers=ACTOR)
+    body = await res.json()
+    assert res.status == 404 and body == {"error": "catalog_entry_not_found", "detail": "linear"}
+
+
+async def test_install_returns_404_when_card_install_config_missing(client, fake_api):
+    fake_api.mcp_card_install_config = None
+    res = await client.post(f"{BASE}/catalog/linear/install", json={"env": {"MCP_LINEAR_API_KEY": "lin_x"}},
+                            headers=ACTOR)
+    body = await res.json()
+    assert res.status == 404 and body == {"error": "catalog_entry_not_found", "detail": "linear"}

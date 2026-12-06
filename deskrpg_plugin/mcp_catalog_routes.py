@@ -60,6 +60,8 @@ def catalog_handler(api):
         home = resolve_profile_home(api, request.match_info["profile"])
 
         def work():
+            if api.mcp_list_catalog is None:
+                return {"entries": []}
             installed = set(raw_servers(home))
             with mcp_state.profile_scope(api, home):
                 return {"entries": [_row(e, installed) for e in api.mcp_list_catalog()]}
@@ -82,6 +84,8 @@ def install_handler(api):
         actor = actor_of(request)
 
         def work():
+            if api.mcp_get_catalog_entry is None or api.mcp_card_install_config is None:
+                raise RequestError(404, "catalog_entry_not_found", name)
             with mcp_state.profile_scope(api, home):
                 entry = api.mcp_get_catalog_entry(name)
             if entry is None:

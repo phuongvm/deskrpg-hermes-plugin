@@ -14,6 +14,14 @@ def test_mcp_admin_capability_requires_every_symbol(fake_api):
     assert "profile_mcp_admin" not in contract_fields.capabilities(fake_api)
 
 
+def test_mcp_admin_capability_survives_deleted_mcp_catalog(fake_api):
+    fake_api.mcp_list_catalog = None
+    fake_api.mcp_get_catalog_entry = None
+    fake_api.mcp_card_install_config = None
+    assert contract_fields.has_mcp_admin_symbols(fake_api)
+    assert "profile_mcp_admin" in contract_fields.capabilities(fake_api)
+
+
 def test_capability_symbols_match_optional_spec_block():
     # The runtime scope is provided lazily by load(), not imported from OPTIONAL_SPEC.
     assert set(contract_fields._MCP_ADMIN_SYMBOLS) - {"_profile_runtime_scope"} <= set(_hermes_api.OPTIONAL)

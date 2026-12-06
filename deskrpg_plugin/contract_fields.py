@@ -98,14 +98,14 @@ SKILL_CAPABILITIES = (
 )
 
 
-# 0.17.0 — NPC MCP 커넥터 관리. `_hermes_api.OPTIONAL_SPEC` 의 0.17.0 블록과 같은 집합이다.
+# 0.17.0 — NPC MCP 커넥터 관리. `hermes_cli.mcp_catalog` 는 Hermes 0.23+ 에서 제거되어 선택 카탈로그로 두고
+# 코어 MCP 관리·탐침·OAuth 심볼이 전부 있을 때 `profile_mcp_admin` 을 알린다.
 _MCP_ADMIN_SYMBOLS = (
     "_get_mcp_servers", "_save_mcp_server", "_remove_mcp_server", "_env_key_for_server",
     "_bearer_auth_headers", "_oauth_tokens_present", "redact_mcp_probe_text", "_resolve_mcp_server_config",
     "validate_mcp_server_entry", "_ensure_mcp_loop", "_run_on_mcp_loop", "_connect_server",
     "discover_mcp_tools", "_stop_mcp_loop_if_idle", "shutdown_mcp_servers", "reprobe_tool_availability",
-    "mcp_registry", "_profile_runtime_scope", "mcp_list_catalog", "mcp_get_catalog_entry",
-    "mcp_card_install_config", "mcp_oauth_start", "mcp_oauth_cancel_attempt",
+    "mcp_registry", "_profile_runtime_scope", "mcp_oauth_start", "mcp_oauth_cancel_attempt",
     "deliver_callback_flow", "poll_flow", "cancel_flow",
 )
 

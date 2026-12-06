@@ -17,7 +17,8 @@ def _install(monkeypatch, missing=(), skip_modules=()):
     이미 import 해 뒀다면 캐시에서 그대로 나온다. 그러면 "모듈이 없을 때" 를
     검증한다는 이 테스트가 조용히 반대를 통과시킨다 — 실제로 CI 에서 그렇게 깨졌다.
     """
-    for pkg in ("hermes_cli", "cron", "gateway", "gateway.platforms", "persistence", "persistence.conversation"):
+    for pkg in ("hermes_cli", "cron", "gateway", "gateway.platforms", "persistence", "persistence.conversation",
+                "tools", "tools.mcp", "tools.connectors", "agent", "tui_gateway"):
         monkeypatch.setitem(sys.modules, pkg, types.ModuleType(pkg))
     made = {}  # 한 모듈이 SPEC 과 OPTIONAL_SPEC 에 함께 나오면(hermes_constants) 같은 가짜에 더한다
     for module_path, names in (*_hermes_api.SPEC, *_hermes_api.OPTIONAL_SPEC):
@@ -29,6 +30,9 @@ def _install(monkeypatch, missing=(), skip_modules=()):
             if name not in missing:
                 setattr(mod, name, lambda *a, **k: None)
         monkeypatch.setitem(sys.modules, module_path, mod)
+    for module_path, _names in getattr(_hermes_api, "OPTIONAL_FALLBACKS", ()):
+        if module_path in skip_modules or module_path not in made:
+            monkeypatch.setitem(sys.modules, module_path, None)
 
 
 def test_모든_심볼이_있으면_로드된다(monkeypatch):
@@ -131,3 +135,68 @@ def test_필수_심볼이_빠지면_여전히_실패한다(monkeypatch):
     _install(monkeypatch, missing=("create_task",))
     with pytest.raises(_hermes_api.MissingHermesApi):
         _hermes_api.load()
+
+
+def test_v023_mcp_runtime_fallback_resolves_when_legacy_modules_missing(monkeypatch):
+    _install(monkeypatch, skip_modules=("tools.mcp_tool_loop", "tools.mcp_tool_lifecycle", "hermes_cli.mcp_catalog"))
+    monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
+    runtime = types.ModuleType("tools.mcp.runtime")
+    ensure_fn = lambda: "ensure"
+    run_fn = lambda coro, timeout=30: "run"
+    stop_fn = lambda: True
+    shutdown_fn = lambda *, scope=None, names=None, timeout=15.0: None
+    runtime._ensure_mcp_loop = ensure_fn
+    runtime._run_on_mcp_loop = run_fn
+    runtime._stop_mcp_loop_if_idle = stop_fn
+    runtime.shutdown_mcp_servers = shutdown_fn
+    monkeypatch.setitem(sys.modules, "tools.mcp.runtime", runtime)
+
+    api = _hermes_api.load()
+    assert api._ensure_mcp_loop is ensure_fn
+    assert api._run_on_mcp_loop is run_fn
+    assert api._stop_mcp_loop_if_idle is stop_fn
+    assert api.shutdown_mcp_servers is shutdown_fn
+    assert api.mcp_list_catalog is None
+    assert api.mcp_get_catalog_entry is None
+    assert api.mcp_card_install_config is None
+    # PLUGIN-INV-4: gateway.run must remain lazily imported until _profile_runtime_scope is entered.
+    assert "gateway.run" not in sys.modules
+
+
+def test_v023_public_skill_helpers_fallback_when_private_names_missing(monkeypatch):
+    _install(monkeypatch, missing=("_find_all_skills", "_sort_skills", "_read_skill_name"))
+    find_fn = lambda *, skip_disabled=False: []
+    sort_fn = lambda rows: rows
+    read_fn = lambda skill_md, fallback="": fallback
+    sys.modules["tools.skills_tool"].find_all_skills = find_fn
+    sys.modules["tools.skills_tool"].sort_skills = sort_fn
+    sys.modules["tools.skill_usage"].read_skill_name = read_fn
+
+    api = _hermes_api.load()
+    assert api._find_all_skills is find_fn
+    assert api._sort_skills is sort_fn
+    assert api._read_skill_name is read_fn
+
+
+def test_legacy_symbols_take_precedence_over_v023_fallbacks(monkeypatch):
+    _install(monkeypatch)
+    legacy_ensure = lambda: "legacy_ensure"
+    legacy_find = lambda *, skip_disabled=False: ["legacy"]
+    legacy_read = lambda skill_md, fallback="": "legacy"
+    sys.modules["tools.mcp_tool_loop"]._ensure_mcp_loop = legacy_ensure
+    sys.modules["tools.skills_tool"]._find_all_skills = legacy_find
+    sys.modules["tools.skill_usage"]._read_skill_name = legacy_read
+
+    runtime = types.ModuleType("tools.mcp.runtime")
+    runtime._ensure_mcp_loop = lambda: "new_ensure"
+    runtime._run_on_mcp_loop = lambda *a, **k: None
+    runtime._stop_mcp_loop_if_idle = lambda: False
+    runtime.shutdown_mcp_servers = lambda **k: None
+    monkeypatch.setitem(sys.modules, "tools.mcp.runtime", runtime)
+    sys.modules["tools.skills_tool"].find_all_skills = lambda *, skip_disabled=False: ["new"]
+    sys.modules["tools.skill_usage"].read_skill_name = lambda skill_md, fallback="": "new"
+
+    api = _hermes_api.load()
+    assert api._ensure_mcp_loop is legacy_ensure
+    assert api._find_all_skills is legacy_find
+    assert api._read_skill_name is legacy_read
